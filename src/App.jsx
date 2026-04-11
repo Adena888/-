@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react'
 import { sb } from './supabase.js'
 
-const DEFAULT_CATS = ['企劃','設計','客戶','行政','個人']
-const DEFAULT_COLORS = ['#B8846A','#7A9BAF','#8AAF8A','#B8954A','#A08AAF','#A07890','#7A9E9F','#B8A86A']
 const CYCLES = [{l:'不循環',v:0},{l:'每日',v:1},{l:'每週',v:7},{l:'每兩週',v:14},{l:'每月',v:30}]
+const PRESET_COLORS = ['#B8846A','#7A9BAF','#8AAF8A','#B8954A','#A08AAF','#A07890','#7A9E9F','#B8A86A']
 const C = {bg:'#F5EFE6',surf:'#FDF8F2',card:'#FFFCF8',bdr:'#E2D5C8',rose:'#B8846A',blue:'#7A9BAF',grn:'#8AAF8A',warn:'#B8954A',danger:'#B5654A',muted:'#9E8E82',txt:'#4A3F35'}
+const BDR = '1px solid '+C.bdr
+const EMPTY = {title:'',cat:'',due:'',cycle:0,note:''}
 
 function iso(d){return d.toISOString().split('T')[0]}
 function today(){return iso(new Date())}
@@ -13,47 +14,52 @@ function dLeft(s){return Math.ceil((new Date(s)-new Date(today()))/86400000)}
 function cname(v){return CYCLES.find(c=>c.v==v)?.l||''}
 function dmeta(s){const d=dLeft(s);if(d<0)return{t:'逾期'+Math.abs(d)+'天',c:C.danger};if(d===0)return{t:'今天到期',c:C.warn};if(d===1)return{t:'明天到期',c:C.warn};return{t:d+'天後',c:C.muted}}
 
-const BDR='1px solid '+C.bdr
-const EMPTY={title:'',cat:'',due:today(),cycle:0,note:''}
-
 function Pill({cat,cc}){const c=cc[cat]||'#999';return <span style={{fontSize:11,padding:'2px 8px',borderRadius:20,background:c+'22',color:c,fontWeight:500}}>{cat}</span>}
 
 export default function App(){
   const [tasks,setTasks]=useState([])
-  const [cats,setCats]=useState(()=>{
-    try{return JSON.parse(localStorage.getItem('cats'))||DEFAULT_CATS}catch{return DEFAULT_CATS}
-  })
-  const [catColors,setCatColors]=useState(()=>{
-    try{return JSON.parse(localStorage.getItem('catColors'))||Object.fromEntries(DEFAULT_CATS.map((c,i)=>[c,DEFAULT_COLORS[i]]))}catch{return Object.fromEntries(DEFAULT_CATS.map((c,i)=>[c,DEFAULT_COLORS[i]]))}
-  })
+  const [cats,setCats]=useState([])
+  const [catColors,setCatColors]=useState({})
   const [loading,setLoading]=useState(true)
   const [view,setView]=useState('list')
   const [fcat,setFcat]=useState('全部')
   const [cal,setCal]=useState(new Date())
   const [eid,setEid]=useState(null)
   const [detail,setDetail]=useState(null)
-  const [form,setForm]=useState({...EMPTY,cat:''})
+  const [form,setForm]=useState(EMPTY)
   const [showCatMgr,setShowCatMgr]=useState(false)
   const [newCatName,setNewCatName]=useState('')
-  const [newCatColor,setNewCatColor]=useState(DEFAULT_COLORS[0])
+  const [newCatColor,setNewCatColor]=useState(PRESET_COLORS[0])
   const [editCat,setEditCat]=useState(null)
 
+  // 載入資料
   useEffect(()=>{
-    sb.from('tasks').select('*').order('due').then(({data})=>{
-      if(data)setTasks(data)
+    async function load(){
+      const [{data:td},{data:cd}] = await Promise.all([
+        sb.from('tasks').select('*').order('due'),
+        sb.from('categories').select('*').order('sort_order')
+      ])
+      if(td) setTasks(td)
+      if(cd){
+        setCats(cd.map(c=>c.name))
+        const map={}; cd.forEach(c=>map[c.name]=c.color); setCatColors(map)
+        if(cd.length>0) setForm(f=>({...f,cat:cd[0].name,due:today()}))
+      }
       setLoading(false)
-    })
+    }
+    load()
   },[])
 
-  useEffect(()=>{localStorage.setItem('cats',JSON.stringify(cats))},[cats])
-  useEffect(()=>{localStorage.setItem('catColors',JSON.stringify(catColors))},[catColors])
-
   function upd(k){return e=>setForm(f=>({...f,[k]:e.target.value}))}
-  function goView(v){if(v!=='add'){setEid(null);setForm({...EMPTY,cat:cats[0]||''})}setView(v)}
+
+  function goView(v){
+    if(v!=='add'){setEid(null);setForm({...EMPTY,cat:cats[0]||'',due:today()})}
+    setView(v)
+  }
 
   async function toggleDone(id){
     const t=tasks.find(x=>x.id===id);if(!t)return
-    let update=(!t.done&&t.cycle>0)?{due:addD(t.due,t.cycle)}:{done:!t.done}
+    const update=(!t.done&&t.cycle>0)?{due:addD(t.due,t.cycle)}:{done:!t.done}
     const{data}=await sb.from('tasks').update(update).eq('id',id).select().single()
     if(data)setTasks(prev=>prev.map(x=>x.id===id?data:x))
   }
@@ -64,7 +70,10 @@ export default function App(){
     setTasks(prev=>prev.filter(x=>x.id!==id))
   }
 
-  function startEdit(t){setForm({title:t.title,cat:t.cat,due:t.due,cycle:t.cycle,note:t.note});setEid(t.id);setView('add')}
+  function startEdit(t){
+    setForm({title:t.title,cat:t.cat,due:t.due,cycle:t.cycle,note:t.note})
+    setEid(t.id);setView('add')
+  }
 
   async function saveForm(){
     if(!form.title.trim())return
@@ -77,30 +86,38 @@ export default function App(){
       const{data}=await sb.from('tasks').insert([payload]).select().single()
       if(data)setTasks(prev=>[...prev,data])
     }
-    setForm({...EMPTY,cat:cats[0]||''})
+    setForm({...EMPTY,cat:cats[0]||'',due:today()})
     goView('list')
   }
 
   // 分類管理
-  function addCat(){
+  async function addCat(){
     const name=newCatName.trim()
     if(!name||cats.includes(name))return
-    setCats(prev=>[...prev,name])
-    setCatColors(prev=>({...prev,[name]:newCatColor}))
+    const order=cats.length+1
+    const{data}=await sb.from('categories').insert([{name,color:newCatColor,sort_order:order}]).select().single()
+    if(data){
+      setCats(prev=>[...prev,data.name])
+      setCatColors(prev=>({...prev,[data.name]:data.color}))
+    }
     setNewCatName('')
-    setNewCatColor(DEFAULT_COLORS[Math.floor(Math.random()*DEFAULT_COLORS.length)])
   }
 
-  function deleteCat(cat){
-    if(!confirm(`刪除「${cat}」分類？該分類的任務不會被刪除。`))return
+  async function deleteCat(cat){
+    if(!confirm(`刪除「${cat}」分類？`))return
+    await sb.from('categories').delete().eq('name',cat)
     setCats(prev=>prev.filter(c=>c!==cat))
+    setCatColors(prev=>{const n={...prev};delete n[cat];return n})
   }
 
-  function saveEditCat(){
+  async function saveEditCat(){
     if(!editCat)return
     const newName=editCat.newName.trim()
     if(!newName)return
+    await sb.from('categories').update({name:newName,color:editCat.color}).eq('name',editCat.orig)
     if(newName!==editCat.orig){
+      // 更新所有任務的分類名稱
+      await sb.from('tasks').update({cat:newName}).eq('cat',editCat.orig)
       setCats(prev=>prev.map(c=>c===editCat.orig?newName:c))
       setCatColors(prev=>{const n={...prev};n[newName]=editCat.color;delete n[editCat.orig];return n})
       setTasks(prev=>prev.map(t=>t.cat===editCat.orig?{...t,cat:newName}:t))
@@ -124,9 +141,11 @@ export default function App(){
   const mTasks=tasks.filter(t=>{const dt=new Date(t.due);return dt.getFullYear()===cy&&dt.getMonth()===cm&&!t.done}).sort((a,b)=>new Date(a.due)-new Date(b.due))
   const nowLbl=new Date().toLocaleDateString('zh-TW',{year:'numeric',month:'long',day:'numeric',weekday:'long'})
 
-  if(loading)return <div style={{background:C.bg,minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',color:C.muted,fontSize:14}}>載入中...</div>
+  if(loading)return(
+    <div style={{background:C.bg,minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',color:C.muted,fontSize:14}}>載入中...</div>
+  )
 
-  return (
+  return(
     <div style={{background:C.bg,color:C.txt,minHeight:'100vh',fontFamily:'system-ui,sans-serif',paddingBottom:80}}>
 
       {/* header */}
@@ -136,7 +155,7 @@ export default function App(){
           <div style={{fontSize:12,color:C.muted,marginTop:2}}>{nowLbl}</div>
         </div>
         <div style={{display:'flex',alignItems:'center',gap:12}}>
-          <button onClick={()=>setShowCatMgr(true)} style={{background:'none',border:'1px solid '+C.bdr,borderRadius:8,padding:'5px 10px',fontSize:12,color:C.muted,cursor:'pointer'}}>⊞ 分類</button>
+          <button onClick={()=>setShowCatMgr(true)} style={{background:'none',border:BDR,borderRadius:8,padding:'5px 10px',fontSize:12,color:C.muted,cursor:'pointer'}}>⊞ 分類</button>
           <div style={{textAlign:'right',fontSize:12,color:C.muted}}>
             <div style={{fontSize:18,fontWeight:600,color:C.rose}}>{doneCnt}</div>已完成
           </div>
@@ -153,7 +172,7 @@ export default function App(){
       <div style={{padding:16}}>
 
         {/* LIST */}
-        {view==='list' && <>
+        {view==='list'&&<>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:10,marginBottom:16}}>
             {[[pending.length,C.rose,'待辦中'],[urgent.length,C.warn,'即將到期'],[overdue,C.danger,'已逾期']].map(([n,c,l],i)=>(
               <div key={i} style={{background:C.card,border:BDR,borderRadius:12,padding:12,textAlign:'center'}}>
@@ -280,14 +299,13 @@ export default function App(){
 
       {/* 分類管理 MODAL */}
       {showCatMgr&&(
-        <div onClick={()=>setShowCatMgr(false)} style={{position:'fixed',top:0,left:0,right:0,bottom:0,background:'rgba(0,0,0,0.18)',display:'flex',alignItems:'flex-end',zIndex:50}}>
+        <div onClick={()=>{setShowCatMgr(false);setEditCat(null)}} style={{position:'fixed',top:0,left:0,right:0,bottom:0,background:'rgba(0,0,0,0.18)',display:'flex',alignItems:'flex-end',zIndex:50}}>
           <div onClick={e=>e.stopPropagation()} style={{background:C.card,borderRadius:'16px 16px 0 0',padding:20,width:'100%',maxHeight:'80vh',overflowY:'auto'}}>
             <div style={{fontSize:15,fontWeight:600,marginBottom:16}}>分類管理</div>
 
-            {/* 現有分類 */}
             {cats.map(cat=>(
               <div key={cat} style={{display:'flex',alignItems:'center',gap:8,marginBottom:10}}>
-                {editCat?.orig===cat ? (
+                {editCat?.orig===cat?(
                   <>
                     <input value={editCat.newName} onChange={e=>setEditCat(ec=>({...ec,newName:e.target.value}))} style={{flex:1,background:C.surf,border:BDR,borderRadius:8,padding:'7px 10px',color:C.txt,fontSize:13}}/>
                     <input type="color" value={editCat.color} onChange={e=>setEditCat(ec=>({...ec,color:e.target.value}))} style={{width:32,height:32,border:'none',borderRadius:6,cursor:'pointer',padding:2}}/>
@@ -305,17 +323,16 @@ export default function App(){
               </div>
             ))}
 
-            {/* 新增分類 */}
             <div style={{borderTop:BDR,paddingTop:14,marginTop:8}}>
               <div style={{fontSize:12,color:C.muted,marginBottom:8}}>新增分類</div>
               <div style={{display:'flex',gap:8}}>
-                <input value={newCatName} onChange={e=>setNewCatName(e.target.value)} placeholder="分類名稱" style={{flex:1,background:C.surf,border:BDR,borderRadius:8,padding:'8px 10px',color:C.txt,fontSize:13}}/>
+                <input value={newCatName} onChange={e=>setNewCatName(e.target.value)} onKeyDown={e=>e.key==='Enter'&&addCat()} placeholder="分類名稱" style={{flex:1,background:C.surf,border:BDR,borderRadius:8,padding:'8px 10px',color:C.txt,fontSize:13}}/>
                 <input type="color" value={newCatColor} onChange={e=>setNewCatColor(e.target.value)} style={{width:40,height:38,border:'none',borderRadius:8,cursor:'pointer',padding:2}}/>
                 <button onClick={addCat} style={{background:C.rose,border:'none',borderRadius:8,padding:'8px 14px',color:'#fff',fontSize:13,fontWeight:600,cursor:'pointer'}}>新增</button>
               </div>
             </div>
 
-            <button onClick={()=>setShowCatMgr(false)} style={{width:'100%',padding:11,borderRadius:10,background:'none',border:BDR,color:C.muted,fontSize:14,cursor:'pointer',marginTop:16}}>關閉</button>
+            <button onClick={()=>{setShowCatMgr(false);setEditCat(null)}} style={{width:'100%',padding:11,borderRadius:10,background:'none',border:BDR,color:C.muted,fontSize:14,cursor:'pointer',marginTop:16}}>關閉</button>
           </div>
         </div>
       )}
